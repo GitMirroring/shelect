@@ -1,0 +1,520 @@
+#!/bin/bash
+#
+#    SHELECT is a simple shell program to use 'cut', 'awk', 'join' and
+#    'sort' in a easy, concise and SQL like way.
+#
+#	 Copyright (C) 2012,2018 Dominique Corfa dominique.corfa@free.fr
+#
+#    This program is free software: you can redistribute it and/or modify
+#    it under the terms of the GNU General Public License as published by
+#    the Free Software Foundation, either version 3 of the License, or
+#    (at your option) any later version.
+#
+#    This program is distributed in the hope that it will be useful,
+#    but WITHOUT ANY WARRANTY; without even the implied warranty of
+#    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+#    GNU General Public License for more details.
+#
+#    You should have received a copy of the GNU General Public License
+#    along with this program.  If not, see <http://www.gnu.org/licenses/>.
+#
+
+declare debug=0
+
+# type: type of argument being parsed
+declare type=SELECT
+
+# sep: separator used in the database. default to ','
+declare sep=,
+
+# inputList associate all the fields name of each input table with the
+# associated column rank number in the table.  For instance, if person
+# file start with '# firstname,name,birthdate
+# $inputList[person.name]=2
+declare -A -i inputList
+
+# tableColumns store the columns definition of each input table
+declare -A tableColumns
+
+# outputList associates the all the fields name of each input table
+# with the associated column rank number in the output table.  For
+declare -A -i outputList
+
+# fieldUnicity is used to know if we can refer to a field by it's
+# single column name or if it must be prefixed with the table name.
+# If we can refer to a field by it's single column name, the element
+# ${fieldUnicity[field]} refer to the table name it belongs to. If
+# not, the same element is an empty string.
+declare -A fieldUnicity
+
+# setInputList function takes one argument : the name of one input
+# file.  It set elements of the array inputRank with the index equal
+# to the name of the file concatenated with a dot and the name of a
+# field for each fields of the file.
+function setInputList () {
+	local fileName=$(basename $1)
+	if [[ $fileName == '-' ]]
+	then
+		read firstLine
+		tableColumns[$fileName]=$(echo $firstLine | sed -e "s/^[# ]*//g" -e "s/$sep/ /g")
+	else
+		tableColumns[$fileName]=$(head -1 $1 | sed -e "s/^[# ]*//g" -e "s/$sep/ /g")
+	fi
+	local -i i=1
+	for x in ${tableColumns[$fileName]}
+	do
+		inputList[$fileName.$x]=$((i++))
+		outputList[$fileName.$x]=0
+		if [[ ${fieldUnicity[$x]:=$fileName} != $fileName ]]
+		then
+			fieldUnicity[$x]=""
+		else
+			fieldUnicity[$x]=$fileName
+		fi
+	done
+}
+
+# selectList the list of the columns given as argument of the SELECT clause
+declare -a selectList
+
+# asList is the list of aliases given in the SELECT clause
+declare -A asList
+
+# aggregation is the list of the output field using a aggregation
+# function.
+declare -a aggregation
+declare -i -A aggregationR
+
+# normalize $1
+#
+# Return the normal form of the input column given as parameter.  If
+# the input colum is unique, the name of the table may be omitted. The
+# normal form is the name of the table, a dot and the name of the
+# column.
+function normalize () {
+	local x=$1
+	local prefix=${x%%.*}
+	local suffix=${x##*.}
+	if [[ $x == $prefix.$suffix ]]
+	then
+		echo $x
+	else
+		if [[ ${fieldUnicity[$x]} != "" ]]
+		then
+			echo ${fieldUnicity[$x]}.$x
+		else
+			echo "ambigous column name $x" >/dev/stderr
+			return 1
+		fi
+	fi
+	return 0
+}
+
+# getFieldInputRank output the rank of the column name given as
+# parameter in the input table. The column name must me given as it
+# appear on the command line.
+function getFieldInputRank () {
+	echo ${inputList[$(normalize $1)]}
+}
+
+# syntax: joinTable table1 column1 table2 column2
+# output the resulting table to stdout
+function joinTable () {
+	if [[ $debug -eq 1 ]]; then echo "joinTable $1 $2 $3 $4" >&2; fi
+	local t1=$1
+	local t2=$3
+	local k1=$2
+	local k2=$4
+	local c1=${outputList[$k1]:-0}
+	local c2=${outputList[$k2]:-0}
+	if [[ $c1 == 0 ]] ; then c1=${inputList[$k1]}; fi
+	if [[ $c2 == 0 ]] ; then c2=${inputList[$k2]}; fi
+
+	tmp1=/tmp/SELECT$(basename $t1)$$
+	tmp2=/tmp/SELECT$(basename $t2)$$
+	# sort the table on the join column
+	grep -v '^#' $t1 | sort -t"$sep" -k $c1,$c1 -o $tmp1
+	grep -v '^#' $t2 | sort -t"$sep" -k $c2,$c2 -o $tmp2
+
+	# this format will keep the original column order
+	format=$(head -1 $tmp1 | awk -F$sep '{for(i=1;i<NF;i++){printf("1.%d,",i)}printf("1.%d\n",i)}')
+	format+=,
+	format+=$(head -1 $tmp2 | awk -F$sep '{for(i=1;i<NF;i++){printf("2.%d,",i)}printf("2.%d\n",i)}')
+
+	# join the tables
+	join -t"$sep" -1 $c1 -2 $c2 -o $format $tmp1 $tmp2
+
+	# remove temporary tables
+	rm $tmp1 $tmp2
+
+	# Update the output column rank.
+	local -i i=1
+	declare -A newoutputList
+	if [[ ${fromListR[$t1]:--1} -ge 0 ]]
+	then
+		if [[ $debug -eq 1 ]]; then echo "cas 1" >&2; fi
+		# the left table was an original one, not a intermediate result
+		for f in ${tableColumns[$t1]}
+		do
+			newoutputList[$t1.$f]=$((i++))
+			if [[ $debug -eq 1 ]]; then echo "\${newoutputList[$t1.$f]}=${newoutputList[$t1.$f]}" >&2; fi
+		done
+	else
+		if [[ $debug -eq 1 ]]; then echo "cas 2" >&2; fi
+		for f in ${!outputList[*]}
+		do
+			if [[ ${outputList[$f]} != 0 ]]
+			then
+				newoutputList[$f]=${outputList[$f]}
+				if [[ $debug -eq 1 ]]; then echo "\${newoutputList[$f]}=${newoutputList[$f]}" >&2; fi
+			fi
+		done
+		i=$((${#newoutputList[*]}+1))
+	fi
+	if [[ ${fromListR[$t2]:--1} -ge 0 ]]
+	then
+		# The right table was an original one, it's not a intermediate
+		# result table.
+		if [[ $debug -eq 1 ]]; then echo "cas 3" >&2; fi
+		for f in ${tableColumns[$t2]}
+		do
+			newoutputList[$t2.$f]=$((i++))
+			if [[ $debug -eq 1 ]]; then echo "\${newoutputList[$t2.$f]}=${newoutputList[$t2.$f]}" >&2; fi
+		done
+	else
+		# The right table was an intermediate result table.
+		if [[ $debug -eq 1 ]]; then echo "cas 4" >&2; fi
+		for f in ${!outputList[*]}
+		do
+			if [[ ${outputList[$f]} != 0 ]]
+			then
+				newoutputList[$f]=$(( i + ${outputList[$f]} ))
+				if [[ $debug -eq 1 ]]; then echo "\${newoutputList[$f]}=${newoutputList[$f]}" >&2; fi
+			fi
+		done
+	fi
+	declare k
+	for k in ${!newoutputList[*]}
+	do
+		outputList[$k]=${newoutputList[$k]}
+	done
+	unset newoutputList
+}
+
+# orderList: a list of the column name to sort on
+declare -A order
+
+# direction: the sort direction ASC or DESC
+declare direction=ASC
+
+# fromList: table of tables to be used: i=>tablename
+declare -a fromList
+# fromListR is the reversed table: tablename=>i
+declare -i -A fromListR
+
+# joinList: table of tables to be joined.
+declare -a joinList
+
+# groupList: table of columns to be group by.
+declare -a groupList
+
+while [[ $# -gt 0 ]]
+do
+	case $1 in
+		help|HELP|-h|--help )
+			sed -e '1,/<pre>/d' -e '/<\/pre>/,$d' $(dirname $(readlink -f $0))/SHELECT.help
+			exit
+			;;
+		-s | --separator )
+			shift
+			sep=$1
+			;;
+		AS | as )
+			type=AS
+			;;
+		FROM | from )
+			type=FROM
+			;;
+		JOIN | join )
+			if [[ $type == FROM || $type == ON ]]
+			then
+				type=JOIN
+			else
+				echo "outplaced JOIN clause. can only appears in a FROM clause"
+				exit 1
+			fi
+			;;
+		ON | on )
+			if [[ $type == JOIN ]]
+			then
+				type=ON
+			else
+				echo "outplaced ON clause. can only appears in a JOIN clause"
+				exit 1
+			fi
+			;;
+		ORDER | order )
+			type=ORDER
+			;;
+		BY | by ) ;;
+		ASC | asc | DESC | desc )
+			if [[ $type == ORDER ]]
+			then
+				direction=$1
+			fi
+			;;
+		WHERE | where )
+			type=WHERE
+			;;
+		GROUP | group )
+			type=GROUP
+			;;
+		* )
+			case $type in
+				SHELECT )
+					selectList[${#selectList[*]}]=$1
+					if [[ $1 =~ .*\(.*\) ]]
+					then
+						aggregationR[$1]=${#aggregation[*]}
+						aggregation[${#aggregation[*]}]=$1
+					fi
+					;;
+				AS )
+					asList[${selectList[$((${#selectList[*]}-1))]}]=$1
+					type=SHELECT
+					;;
+				JOIN | FROM )
+					fromListR[$1]=${#fromList[*]}
+					fromList[${#fromList[*]}]=$1
+					;;
+				ORDER )
+					order[${#order[*]}]=$1
+					;;
+				ON )
+                    joinList[${#joinList[*]}]=$1
+					type=FROM
+					;;
+				WHERE )
+					whereExpr+=" $1"
+					;;
+				GROUP )
+                    groupList[${#groupList[*]}]=$1
+					;;
+			esac
+			;;
+	esac
+	shift
+done
+
+# initialize the inputList table
+for t in ${fromList[*]}
+do
+	setInputList $t
+done
+if [[ $debug -eq 1 ]]; then
+	echo "\${inputList[*]}=${inputList[*]} \${!inputList[*]}=${!inputList[*]}" >&2
+	echo "\${fieldUnicity[*]}=${fieldUnicity[*]} \${!fieldUnicity[*]}=${!fieldUnicity[*]}" >&2
+	echo "\${groupList[*]}=${groupList[*]} \${!groupList[*]}=${!groupList[*]}" >&2
+	echo "\${aggregation[*]}=${aggregation[*]} \${!aggregation[*]}=${!aggregation[*]}" >&2
+	echo "\${aggregationR[*]}=${aggregationR[*]} \${!aggregationR[*]}=${!aggregationR[*]}" >&2
+	echo "\${asList[*]}=${asList[*]} \${!asList[*]}=${!asList[*]}" >&2
+fi
+
+#initialize the outputList table
+declare -i i0=1
+for f in ${tableColumns[${fromList[0]}]}
+do
+	outputList[${fromList[0]}.$f]=$((i0++))
+done
+
+# resulttablei is the current input result table
+# resulttableo is the current output result table
+declare resulttablei resulttableo
+resulttableo=${fromList[0]}
+resulttablei=${resulttableo}
+
+# Firt process all the JOIN clauses.
+declare leftkey rightkey lefttable righttable
+for j in ${joinList[*]}
+do
+	resulttableo=/tmp/SELECTresulttable$$$(date +"%N")
+	# For each JOIN, we use the current table of the join key, given
+	# by ${outputList[key]}. A value of zero indicate the original
+	# table. A strictly positive value indicate the current resulting
+	# table.
+	leftkey=$(normalize ${j%%=*})
+	if [[ ${outputList[$leftkey]:-0} == 0 ]]
+	then 
+		lefttable=${leftkey%%.*}
+	else
+		lefttable=$resulttablei
+	fi
+	rightkey=$(normalize ${j##*=})
+	if [[ ${outputList[$rightkey]:-0} == 0 ]]
+	then 
+		righttable=${rightkey%%.*}
+	else
+		righttable=$resulttablei
+	fi
+	joinTable $lefttable $leftkey $righttable $rightkey >$resulttableo
+	[[ $resulttablei != ${fromList[0]} && $debug -eq 0 ]] && rm $resulttablei
+	resulttablei=$resulttableo
+done
+
+# Process the WHERE clause
+awkwhere=/tmp/SELECTawk2k$$
+if [[ ${#whereExpr} > 0 ]]
+then
+	for i in ${!outputList[@]}
+	do
+		whereExpr=$(echo ${whereExpr} | sed "s/$i/\$${outputList[$i]}/g")
+		col=${i##*.}
+		if [[ ${fieldUnicity[$col]} != "" ]]
+		then
+			whereExpr=$(echo ${whereExpr} | sed "s/$col/\$${outputList[$i]}/g")
+		fi
+	done
+	echo "${whereExpr}{print}" >$awkwhere
+	where="awk -F$sep -f $awkwhere"
+else
+	where=cat
+fi
+
+# Compute now what to do for the GROUP BY clause.  We use sort to
+# group tuples together and then awk to realise the grouping.  We also
+# compute the aggregation function at the same time, of course.
+
+awkgroup=/tmp/SELECTawk3$$
+if [[ ${#groupList[*]} > 0 || ${#aggregation[*]} > 0 ]]
+then
+	# compute the GROUP BY clause
+	for x in ${groupList[@]}
+	do
+		i=${outputList[$(normalize $x)]}
+		groupi+="--key=$i,$i "
+		if [[ ${#groupa1} > 0 ]] ; then groupa1+='||' ; fi
+		groupa1+="\$$i!=m$i"
+		groupa2+="m$i=\$$i;"
+	done
+	# compute the aggregation functions
+	declare -a af
+	declare -a av
+	declare initf
+	for (( i=0; i<${#aggregation[*]}; i++ ))
+	do
+		eval $(echo ${aggregation[$i]} | sed 's/^\(.*\)(\(.*\))$/f=\1;v=\2;/')
+		af[$i]=$f
+		nv=$(normalize $v)
+		av[$i]=${outputList[$nv]}
+		initf+="init$f();"
+		callf+="$f(${av[$i]});"
+		resultf+=",result$f()"
+		# Add the output column number of the aggregation
+		# function. Note that the origin of column numbering must be
+		# 1.
+		outputList[${aggregation[$i]}]=$((${#outputList[*]}+1))
+	done
+	cat >$awkgroup <<EOF
+BEGIN{OFS="$sep"}
+function initcount() {rcount=0;}
+function count(f) {rcount++;}
+function resultcount() {return rcount;}
+function initmax() {rmax=-9e999;}
+function max(f) {if(\$f>rmax)rmax=\$f;}
+function resultmax() {return rmax;}
+function initsum() {rsum=0;}
+function sum(f) {rsum+=\$f;}
+function resultsum() {return rsum;}
+NR==1{$groupa2; m=\$0;$initf}
+$groupa1{print m$resultf;$groupa2; m=\$0;$initf}
+{$callf}
+END{print m$resultf}
+EOF
+	group1="sort --field-separator=$sep ${groupi}"
+	group2="awk -F$sep -f $awkgroup"
+else
+	group1=cat
+	group2=cat
+fi
+
+# Then process the ORDER BY clause.
+# orderi: a comma separated list of field to sort on
+declare orderi=""
+for x in ${order[*]}
+do
+	orderi+="--key=${outputList[$x]},${outputList[$x]} "
+done
+
+if [[ ${#orderi} -gt 0 ]]
+then
+	case $direction in
+		ASC ) direction="" ;;
+		DESC ) direction=-r ;;
+	esac
+	sort="sort --field-separator=$sep $direction ${orderi}"
+else
+	sort=cat
+fi
+
+# Then process the SHELECT clause.
+awkselect=/tmp/SELECTawk1$$
+if [[ ${selectList[0]} == '*' ]]
+then
+# Compute first the '*' case in SHELECT clause, to get all the columns.
+	cut=cat
+	# In this case, we have to compute the new output header, because
+	# the list of output columns is not given explicitely by the
+	# arguments.
+	declare selecta=""
+	for i in ${fromList[*]}
+	do
+		selecta+=$(echo ${tableColumns[$i]} | tr ' ' $sep)$sep
+	done
+	selecta=${selecta:0:${#selecta}-1}
+else
+# Else we will use awk to select the output columns; we replace the
+# fields name with the colum index of the resulting set for the awk
+# command.
+	declare -i i
+	declare selecti="" # compute the index colums to outpout
+	declare selecta="" # compute the new output header
+	if [[ $debug -eq 1 ]]; then echo "\${selectList[*]}=${selectList[*]} \${!selectList[*]}=${!selectList[*]}" >&2; fi
+	if [[ $debug -eq 1 ]]; then echo "\${outputList[*]}=${outputList[*]} \${!outputList[*]}=${!outputList[*]}" >&2; fi
+	for i in ${!selectList[*]}
+	do
+		if [[ ${aggregationR[${selectList[$i]}]:--1} -ge 0 ]]
+		then
+			# Process the case of aggregation function,
+			selecti+=\$${outputList[${selectList[$i]}]},
+			selecta+=${asList[${selectList[$i]}]:-${selectList[$i]}}$sep
+		else
+			# and the case of normal column names.
+			selecti+=\$${outputList[$(normalize ${selectList[$i]})]},
+			selecta+=${asList[${selectList[$i]}]:-${selectList[$i]##*.}}$sep
+		fi
+	done
+	selecti=${selecti:0:${#selecti}-1}
+	selecta=${selecta:0:${#selecta}-1}
+	echo "BEGIN{OFS=\"$sep\"}{print $selecti}" >$awkselect
+	cut="awk -F$sep -f $awkselect"
+fi
+
+# We are now able to process all steps in a piped style the remaining
+# steps: WHERE, SORT and finally SHELECT clauses.
+if [[ $debug -eq 1 ]]; then
+	cat <<EOF >&2
+grep -v '^#' $resulttableo | $where | $group1  | $group2  | $sort | $cut
+EOF
+fi
+echo "# $selecta"
+grep -v '^#' $resulttableo | \
+	$where | \
+	$group1 | $group2 | \
+	$sort | \
+	$cut
+
+[[ ${resulttableo} != ${fromList[0]} && $debug -eq 0 ]] && rm $resulttableo
+[[ -f $awkselect && $debug -ne 1 ]] && rm $awkselect
+[[ -f $awkwhere && $debug -ne 1 ]] && rm $awkwhere
+[[ -f $awkgroup && $debug -ne 1 ]] && rm $awkgroup
+
