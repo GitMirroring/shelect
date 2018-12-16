@@ -27,15 +27,28 @@
 <H1>SHELECT</H1>
 <pre>
 Copyright (C) 2011,2018 Dominique Corfa dominique.corfa@free.fr
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with this program.  If not, see http://www.gnu.org/licenses.
 </pre>
 <p >Voici un programme écrit en bash (demande une version de bash au moins 4.0),
 <a href="SHELECT">SHELECT</a>
 permettant d'agglomérer les commandes sort, cut, awk de telle manière
 qu'on puisse les utiliser sur des fichiers textes équivalent à des
-tables d'une base de données relationnelle.  La syntaxe est proche de
+tables d'une base de données relationnelle, et dans une syntaxe proche de
 de SQL.
 </p>
-<p>Je vous invite à le tester, l'utiliser et l'améliorer à votre guise.</p>
+<p>Je vous invite à le tester, l'utiliser et l'améliorer, mais en respectant les termes de la licence GNU General Public Licence version 3 et ultérieures.</p>
 <h2>Installation</h2>
 <p>C'est un simple script bash. Vous devez avoir bash pour pouvoir l'utiliser.</p>
 <p>Copier le fichier <a href="SHELECT">SHELECT</a> dans n'importe quel
@@ -85,7 +98,7 @@ Paul,Klee
 
 <p>Utilisé comme awk pour sélectionner des lignes.</p>
 <pre>
-<b>$ SHELECT \* FROM table WHERE 'prenom=="Jean"</b>
+<b>$ SHELECT \* FROM table WHERE 'prenom=="Jean"'</b>
 # id,nom,prenom
 01,De La Fontaine,Jean
 </pre>
@@ -94,7 +107,7 @@ Paul,Klee
 Imaginons nous dans une session bash, les commandes tapées par
 l'opérateur sont en gras.  Voici les quelques fichiers préparés pour
 l'exemple.  Notez que nous avons créé des liens symboliques pour
-pouvoir se référer au fichiers avec une seule lettre, un pey comme
+pouvoir se référer au fichiers avec une seule lettre, un peu comme
 avec le mot clé 'AS' dans la syntaxe SQL. </p>
 <pre>
 <b>$ ls -l</b>

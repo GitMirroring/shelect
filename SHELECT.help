@@ -103,7 +103,7 @@ GROUP BY
 
 SAMPLE
 
- printf "# a,b,c\nx,3,a\nz,1,a\ny,8,a\nw,10,b" | SELECT c "sum(b)" FROM - WHERE 'a<"z"' GROUP BY c
+ printf "# a,b,c\nx,3,a\nz,1,a\ny,8,a\nw,10,b" | SHELECT c "sum(b)" FROM - WHERE 'a<"z"' GROUP BY c
 </pre>
 </body>
 </html>
