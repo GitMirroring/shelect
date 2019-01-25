@@ -19,7 +19,7 @@
 #    along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #
 
-declare debug=0
+declare debug=1
 
 # type: type of argument being parsed
 declare type=SELECT
@@ -271,7 +271,7 @@ do
 			;;
 		* )
 			case $type in
-				SHELECT )
+				SELECT )
 					selectList[${#selectList[*]}]=$1
 					if [[ $1 =~ .*\(.*\) ]]
 					then
